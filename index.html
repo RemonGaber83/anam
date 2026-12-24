@@ -1,0 +1,82 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Anam + Sprinklr relay demo</title><style>
+:root{font:16px system-ui;color-scheme:dark;background:#0d1628;color:#f3f8ff}*{box-sizing:border-box}body{margin:0;padding:22px}main{max-width:1050px;margin:auto}h1{font-size:clamp(1.6rem,4vw,2.4rem)}p,small,li{color:#b9cbe3}section{border:1px solid #364b68;background:#1b2a41;border-radius:14px;padding:18px;margin:14px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:15px}@media(max-width:750px){.grid{grid-template-columns:1fr}}video{width:100%;aspect-ratio:16/10;background:#060a14;border-radius:10px}button{font:inherit;border:0;border-radius:8px;background:#6fe1d0;color:#08231e;font-weight:700;padding:11px 15px;margin:7px 7px 7px 0;cursor:pointer}button.secondary{background:#405678;color:white}button:disabled{opacity:.5;cursor:not-allowed}input,textarea{font:inherit;width:100%;background:#0b172b;color:white;border:1px solid #6b82a1;border-radius:8px;padding:11px}textarea{min-height:70px;resize:vertical}label{display:block;margin:12px 0 6px;font-weight:600}.st{color:#9ee9d8;font-weight:600}#log{height:260px;overflow:auto;background:#0a1528;border-radius:10px;padding:10px}#log div{background:#304361;padding:9px;border-radius:8px;margin:7px 0}#log div.user{background:#245251}#log div.sys{background:transparent;color:#8fa6c4;font-size:.85em;padding:2px 9px}a{color:#9cdeff}code{color:#b6f2e8}details{margin-top:10px}
+</style></head><body><main><h1>Anam + Sprinklr Relay Demo</h1>
+<p>Customer speech goes to Anam, then into the Sprinklr chat. Brizzy's reply goes from Sprinklr's webhook to the relay server, then to this page, and Anam speaks it.</p>
+
+<section><h2>1. Sprinklr Live Chat</h2><p class="st" id="sprStatus">Loading widget...</p><p class="st" id="relayStatus">Connecting to relay...</p>
+<button id="openChat" type="button">Open Sprinklr chat</button><button id="newChat" class="secondary" type="button">New conversation</button></section>
+
+<div class="grid"><section><h2>2. Anam avatar</h2><video id="persona-video" autoplay playsinline></video>
+<button id="start" type="button">Start Anam</button><button id="stop" class="secondary" type="button" disabled>Stop</button>
+<p class="st" id="status" role="status" aria-live="polite">Ready.</p>
+<details><summary><small>No ANAM_API_KEY on the server? Paste a session token instead</small></summary><input id="token" type="password" autocomplete="off" placeholder="Session token (never the API key)"></details></section>
+
+<section><h2>3. Conversation</h2><div id="log" role="log" aria-live="polite"></div>
+<label for="customer">Type a customer message</label><input id="customer" value="How do I register my dog?"><button id="send" type="button">Send to Sprinklr</button>
+<label for="reply">Manual relay (fallback)</label><textarea id="reply" placeholder="Paste a reply to have Anam speak it."></textarea><button id="speak" class="secondary" type="button">Speak</button><button id="test" class="secondary" type="button">Test relay</button></section></div>
+</main>
+<script>
+window.sprChatSettings={appId:'6b0295849bce9002756c3cc0_app_2621842',skin:'MODERN'};
+(function(){var a,r,n,o,i,s=window,e=s.sprChat;(e&&e.loaded)||((a=document),((r=function(){r.q.push(arguments)}).q=[]),(s.sprChat=r),(s.sprChat.loaded=!0),(n=0),(o='spr-live-chat-widget'),(i=function(){var e=a.getElementById(o),e=(e&&e.parentNode.removeChild(e),a.createElement('script')),t=((e.type='text/javascript'),(e.async=!0),(e.src='https://prod-live-chat.sprinklr.com/api/livechat/handshake/widget/'+s.sprChatSettings.appId),(e.id=o),(e.onerror=function(e){var t,a;++n<=3?setTimeout(i,250):((s.sprChat.loaded=!1),(t='WIDGET_LOAD_FAILED'),(a=e),r.q.map(function(e){if('subscribeToUpdate'===e[0]&&e[1]&&'loadCompleted'===e[1].topic)return e[1].subscriber}).map(function(e){e&&e({response:{error:!0,errorPayload:{type:t,message:a}}})}))}),a.getElementsByTagName('script')[0]);t.parentNode.insertBefore(e,t)}),'loading'!==a.readyState?i():a.addEventListener('DOMContentLoaded',i))})();
+</script><script type="module">
+import {createClient,AnamEvent} from 'https://esm.sh/@anam-ai/js-sdk@latest';
+const $=id=>document.getElementById(id);
+let client=null,connecting=false,session=0,lastUserMsg='';
+const pending=[],recent=new Map(),sentByPage=new Map();
+const status=t=>$('status').textContent=t;
+const log=(role,text,cls)=>{const d=document.createElement('div');d.className=cls||(role==='Customer'?'user':'');d.textContent=role?role+': '+text:text;$('log').append(d);$('log').scrollTop=$('log').scrollHeight;};
+const buttons=()=>{$('start').disabled=!!client||connecting;$('stop').disabled=!client;};
+
+// ---- speaking (in order, no duplicates, queued until Anam is up)
+let chain=Promise.resolve();
+function speak(text,source){
+  text=(text||'').trim();if(!text)return;
+  const now=Date.now();
+  for(const m of [recent,sentByPage])for(const [t,ts] of m)if(now-ts>20000)m.delete(t);
+  if(sentByPage.has(text))return;     // the webhook can also report the customer's own message
+  if(recent.has(text))return;
+  recent.set(text,now);
+  log(source,text);
+  if(!client){pending.push(text);status(`Anam not started. ${pending.length} reply(s) waiting.`);return;}
+  chain=chain.then(()=>client?.talk(text)).then(()=>status('Speaking Brizzy reply.')).catch(e=>status('Speech failed: '+e.message));
+}
+const flush=()=>{while(pending.length){const t=pending.shift();chain=chain.then(()=>client?.talk(t)).catch(e=>status('Speech failed: '+e.message));}};
+
+// ---- relay server stream (Sprinklr webhook -> server -> here)
+function connectRelay(){
+  const es=new EventSource('/events');
+  es.addEventListener('hello',()=>$('relayStatus').textContent='Relay connected. Waiting for Brizzy replies.');
+  es.addEventListener('reply',ev=>{try{const d=JSON.parse(ev.data);speak(d.text,d.source==='test'?'Relay test':'Brizzy');}catch{}});
+  es.onerror=()=>{$('relayStatus').textContent='Relay disconnected. Retrying...';};  // EventSource reconnects by itself
+}
+connectRelay();
+
+// ---- Sprinklr widget
+function send(text){text=text.trim();if(!text)return;sentByPage.set(text,Date.now());log('Customer',text);window.sprChat('sendExternalEvent',{type:'MSG_PUBLISH',payload:{id:crypto.randomUUID(),message:{text},isSentByUser:true}});}
+window.sprChat('subscribeToUpdate',{topic:'loadCompleted',subscriber:({response}={})=>{$('sprStatus').textContent=response?.error?'Sprinklr widget failed to load.':'Sprinklr widget loaded.';}});
+window.sprChat('subscribeToUpdate',{topic:'sendExternalEvent',subscriber:({response}={})=>{if(response?.error)status('Sprinklr publish failed. Open a conversation first.');}});
+// Still honour a bot-fired ANAM_AI_REPLY event if one is ever configured.
+window.sprChat('subscribeToUpdate',{topic:'externalEventTriggered',subscriber:({response}={})=>{const d=response?.data;if(d?.type!=='ANAM_AI_REPLY')return;const x=d.payload?.externalParams;speak(typeof x==='string'?x:x?.text,'Brizzy (event)');}});
+
+$('openChat').onclick=()=>window.sprChat('open');$('newChat').onclick=()=>window.sprChat('openNewConversation');
+$('send').onclick=()=>send($('customer').value);$('customer').onkeydown=e=>{if(e.key==='Enter')$('send').click();};
+$('speak').onclick=()=>speak($('reply').value,'Manual');
+$('test').onclick=async()=>{const r=await fetch('/api/test-reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:'Relay test: this came from the Python server.'})});if(!r.ok)status('Relay test failed.');};
+
+// ---- Anam
+async function getToken(){
+  const pasted=$('token').value.trim();if(pasted)return pasted;
+  const r=await fetch('/api/anam-token',{method:'POST'});const j=await r.json().catch(()=>({}));
+  if(!r.ok||!j.sessionToken)throw new Error(j.error||'Server could not create an Anam token.');return j.sessionToken;
+}
+$('start').onclick=async()=>{if(client||connecting)return;connecting=true;buttons();status('Starting Anam...');const mine=++session;let current;
+  try{const token=await getToken();current=createClient(token);client=current;
+    current.addListener(AnamEvent.MESSAGE_HISTORY_UPDATED,messages=>{const last=messages?.at(-1);if(last?.role==='user'&&typeof last.content==='string'&&last.content!==lastUserMsg){lastUserMsg=last.content;send(last.content);}});
+    await current.streamToVideoElement('persona-video');
+    if(mine!==session){await current.stopStreaming();return;}
+    $('token').value='';status('Anam connected. Speak to it.');flush();
+  }catch(e){status('Anam failed: '+e.message);if(current)await current.stopStreaming().catch(()=>{});client=null;}
+  finally{connecting=false;buttons();}};
+$('stop').onclick=async()=>{++session;const c=client;client=null;buttons();if(c)await c.stopStreaming().catch(()=>{});$('persona-video').srcObject=null;status('Anam stopped.');};
+window.addEventListener('pagehide',()=>{if(client)void client.stopStreaming();});buttons();
+</script></body></html>
